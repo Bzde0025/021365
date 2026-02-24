@@ -1,0 +1,37 @@
+项目解析
+项目本质是什么
+你做的是一个基于 LangGraph 的多智能体自动化研究系统，核心思路是模拟人类研究员的工作流程：搜集资料 → 分析 → 写报告 → 自我审稿 → 觉得不够好就重来。这个模式在学术上叫做 Reflection Agent，在工程上它解决的是「单次 LLM 调用质量不稳定」的问题，通过迭代循环来逼近更高质量的输出。
+整个系统有几个值得注意的设计决策：用 StateGraph 管理共享状态而不是靠函数传参，用 Send API 实现 fan-out/fan-in 做并行搜索，用 critique_type 做条件路由区分「数据不足」和「文笔不行」两种失败模式，用自定义 results_reducer 同时解决并发写入合并和轮次重置两个问题。
+
+简历怎么写
+建议这样描述，突出技术深度和工程决策：
+
+基于 LangGraph 构建多智能体自动研究系统
+设计并实现了包含搜索、分析、写作、评审四个智能体的自动化研究 Pipeline；采用 LangGraph Send API 实现并行搜索（fan-out/fan-in），将多查询搜索耗时降低约 60%；引入带条件路由的 Reflection Loop，系统可自主判断报告缺陷类型（数据不足 vs 表达问题）并走差异化修复路径；通过自定义 State Reducer 解决多节点并发写入一致性与跨轮次数据污染问题。
+
+关键词可以单独列：LangGraph · Multi-Agent · Reflection Loop · Parallel Tool Calling · Tavily · LangChain
+
+面试官会怎么问你
+面试官通常会先问「讲一下整体架构」作为开场，然后顺着你的回答抠细节。以下是几个最高频的追问方向：
+
+关于并行搜索的设计，他会问：为什么不用 asyncio.gather 直接并行，而要用 LangGraph 的 Send API？你的答案是：Send API 不只是并发执行，它让每个 search_node 作为独立的图节点存在，LangGraph 的状态管理、错误追踪、可观测性都能覆盖到；而裸 asyncio 方案脱离了图的生命周期，调试和回放成本很高。
+
+关于 results_reducer 的设计，他会问：为什么不在 search_node 完成后统一 merge，而要用自定义 reducer？追问点在于：你是否理解 LangGraph 的并行节点写同一个 key 时会发生什么（默认会互相覆盖），以及 [__RESET__] 这个设计是如何同时解决两个问题的（并发合并 + 跨轮清空）。
+
+关于 Reflection Loop 的容错，他会问：怎么防止死循环？你有 MAX_ITERATIONS 兜底，同时 critique_type 路由让「文笔问题」不再触发无意义的重复搜索，这两点要主动讲出来，说明你对无限循环风险是有意识的。
+
+关于整体工程判断，他可能会问：为什么选 LangGraph 而不是 AutoGen 或 CrewAI？核心区别是 LangGraph 基于有向图，状态流转完全可控、可调试；AutoGen 和 CrewAI 更偏「对话驱动」，流程不透明，生产环境风险更高。
+
+还有哪些优化空间
+这部分可以在面试中主动提，展示你对项目的深入思考。
+搜索结果去重与质量过滤是最直接的优化点。目前所有搜索结果都原样堆进 raw_results，多轮迭代后会有大量重复内容，可以在 query_generator_agent 把上一轮的 queries 传入作上下文，或在 fan-in 后加一个轻量的去重节点。
+
+引入向量数据库做跨轮记忆。目前每轮搜索结果在下一轮开始时被 __RESET__ 清空，这意味着可能重复搜到相同内容。可以用 Chroma 或 FAISS 把每轮结果向量化存储，query_generator 生成新查询前先做相似度检索，避免重复搜索，同时分析 agent 也能「记得」历史发现。
+
+Streaming 输出。目前是等整条 Pipeline 跑完才有结果，用户体验差。LangGraph 支持 astream_events，可以让 writer_agent 的输出实时流式推送到前端。
+
+Human-in-the-loop。在 critic_agent 判断「需要重搜」之前加一个人工确认节点，用户可以手动补充搜索方向，这在实际产品化场景中非常有价值，LangGraph 的 interrupt_before 机制原生支持这个。
+
+评估体系。现在 is_satisfactory 完全由 critic_agent（LLM）决定，这个判断本身不稳定。可以引入结构化的评分 rubric，或者对接 LangSmith 收集每次运行的 trace，用来做离线评估和 prompt 优化。
+
+动态搜索数量。目前写死生成3个 query，可以让 query_generator 根据主题复杂度和上一轮 critique 的严重程度动态决定生成几个查询，不用每次都并行3路。
